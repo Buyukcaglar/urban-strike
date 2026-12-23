@@ -1,0 +1,61 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Urban Strike 64bit",
+  "repo": "Buyukcaglar/urban-strike",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your copy of Urban Strike: the Genesis cartridge image (.bin, .md, .gen or .zip)",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "bin",
+            "md",
+            "gen",
+            "zip"
+          ]
+        }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": [
+      "Urban-Strike.exe"
+    ],
+    "args": [
+      "--prepare",
+      "--data",
+      "{data}",
+      "--game",
+      "{input:game}"
+    ],
+    "label": "Building the game from your copy (downloads about 210 MB of build tools, removed afterwards)",
+    "done": [
+      "{data}/game/built.txt"
+    ]
+  },
+  "start": {
+    "program": [
+      "Urban-Strike.exe"
+    ],
+    "args": [
+      "--data",
+      "{data}",
+      "--game",
+      "{input:game}"
+    ]
+  },
+  "saves": [
+    "{data}/game/urban.ini"
+  ],
+  "exit_codes": {
+    "1": "It could not start or was not built completely. Set it up again on the game's page."
+  },
+  "system": {
+    "windows": {
+      "version": "10"
+    }
+  }
+}

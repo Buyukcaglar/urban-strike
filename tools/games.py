@@ -10,7 +10,14 @@ import iso                                          # noqa: E402
 GAMES = {
     'urban': ('genesis', 'Urban Strike', 'Genesis, USA/Europe/Japan', 0x200000, '897a8f6a08d6d7d6e5316f8047532b3e4603e705'),
 }
+VERSION = '1.0'                                     # of this project, for the About box, the installers and the releases
 IMAGES = ('.bin', '.iso', '.img')
+
+
+def page(game):
+    """The web address of the repository that the game is published in."""
+    name = game.split('-')[0]
+    return 'https://github.com/Buyukcaglar/' + (name if name == 'battletech' else name + '-strike')
 
 
 def data_file(path, name):
