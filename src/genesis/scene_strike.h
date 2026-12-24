@@ -7,8 +7,15 @@
  * A plane is described by 0x58 bytes, PLANE_A (buildings and what stands above the ground) and PLANE_B (the ground):
  *   +16 region in tiles, +24 in pixels (top, left, bottom, right), +40 the region's limits, +64 the box in which
  *   objects count as visible, +72 camera (y, x), +80 the tile sets it needs. */
+#include "par.h"
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
+
 const bool scene_exists = true;
 
+const bool scene_slows = false;
+bool scene_working(void) { return false; }
 bool scene_busy(void) { return RL(VBLANK) == FLYING && (vdp_reg[1] & 0x40); }
 
 /* where plane A stands against plane B: not 0 only in Desert Strike, where a ship sails */
@@ -34,48 +41,106 @@ bool scene_now(SceneWhere *w)
     return true;
 }
 
-static void pixels(const SceneView *v, uint8_t *map)
+/* rows of tiles of both planes, the usual way; shared by the processor's cores */
+typedef struct { const SceneView *v; uint8_t *map; const uint8_t *plane_a, *plane_b; uint8_t *ground; bool have; } Planes;
+static void planes_part(void *what, int part, int parts)
 {
-    int cx, cy, r, i, dx = apart_x(), dy = apart_y();
-    const uint8_t *plane_a = vdp_vram + ((vdp_reg[2] & 0x38) << 10), *plane_b = vdp_vram + ((vdp_reg[4] & 7) << 13);
-    if (dx || dy) {
-        static uint8_t a[SCENE_VIEW], b[SCENE_VIEW];
-        for (r = 0; r < SCENE_VIEW; r++) {
-            uint8_t bg = vdp_reg[7] & 63, *o = map + r * SCENE_VIEW;
-            int ax = v->x + dx, ay = v->y + dy + r, by = v->y + r;
-            uint8_t line[SCENE_VIEW + 8];
-            for (cx = 0; cx <= SCENE_VIEW / 8; cx++)
-                vdp_tile(line + cx * 8, be16(plane_a + ((ay >> 3 & 63) * 64 + (((ax >> 3) + cx) & 63)) * 2), (uint32_t)ay & 7);
-            memcpy(a, line + (ax & 7), SCENE_VIEW);
-            for (cx = 0; cx < SCENE_VIEW / 8; cx++)
-                vdp_tile(b + cx * 8, be16(plane_b + ((by >> 3 & 63) * 64 + ((v->x / 8 + cx) & 63)) * 2), (uint32_t)by & 7);
-            for (i = 0; i < SCENE_VIEW; i++) {
-                uint8_t p = a[i], q = b[i], c = bg, hi = 0;
-                if (q & 15) { c = q & 63; hi = q & 0x80; }
-                if (p & 15) { if ((p & 0x80) || !hi) c = p & 63; hi |= p & 0x80; }
-                o[i] = c | hi;
-            }
-        }
-        return;
-    }
-    for (cy = 0; cy < 64; cy++)
+    const Planes *p_ = what;
+    const SceneView *v = p_->v;
+    const uint8_t bg = vdp_reg[7] & 63;
+    int cx, cy, r;
+    for (cy = 64 * part / parts; cy < 64 * (part + 1) / parts; cy++)
         for (cx = 0; cx < 64; cx++) {
             uint32_t at = (uint32_t)(((cy + v->y / 8) & 63) * 64 + ((cx + v->x / 8) & 63)) * 2;
-            uint32_t a = be16(plane_a + at), b = be16(plane_b + at);
-            uint8_t bg = vdp_reg[7] & 63;
+            uint32_t a = be16(p_->plane_a + at), b = be16(p_->plane_b + at);
             for (r = 0; r < 8; r++) {
-                uint8_t ta[8], tb[8], *o = map + (cy * 8 + r) * SCENE_VIEW + cx * 8;
+                uint8_t ta[8], tb[8], *o = p_->map + (cy * 8 + r) * SCENE_VIEW + cx * 8;
                 vdp_tile(ta, a, (uint32_t)r);
                 vdp_tile(tb, b, (uint32_t)r);
-                for (i = 0; i < 8; i++) {
-                    uint8_t p = ta[i], q = tb[i], c = bg, hi = 0;
-                    if (q & 15) { c = q & 63; hi = q & 0x80; }
-                    if (p & 15) { if ((p & 0x80) || !hi) c = p & 63; hi |= p & 0x80; }
-                    o[i] = c | hi;
+#ifdef __ARM_NEON
+                {
+                    const uint8x8_t p = vld1_u8(ta), q = vld1_u8(tb), low = vdup_n_u8(15), col = vdup_n_u8(63), pri = vdup_n_u8(0x80);
+                    const uint8x8_t ip = vtst_u8(p, low), iq = vtst_u8(q, low), hq = vand_u8(iq, vand_u8(q, pri));
+                    const uint8x8_t front = vand_u8(ip, vorr_u8(vtst_u8(p, pri), vceq_u8(hq, vdup_n_u8(0))));
+                    const uint8x8_t c = vbsl_u8(front, vand_u8(p, col), vbsl_u8(iq, vand_u8(q, col), vdup_n_u8(bg)));
+                    vst1_u8(o, vorr_u8(c, vorr_u8(hq, vand_u8(ip, vand_u8(p, pri)))));
                 }
+#else
+                {
+                    int i;
+                    for (i = 0; i < 8; i++) {
+                        uint8_t p = ta[i], q = tb[i], c = bg, hi = 0;
+                        if (q & 15) { c = q & 63; hi = q & 0x80; }
+                        if (p & 15) { if ((p & 0x80) || !hi) c = p & 63; hi |= p & 0x80; }
+                        o[i] = c | hi;
+                    }
+                }
+#endif
             }
         }
 }
+
+/* one line of both planes, of n pixels (a multiple of 8) */
+static void mix(const uint8_t *a, const uint8_t *b, uint8_t bg, uint8_t *o, int n)
+{
+    int i = 0;
+#ifdef __ARM_NEON
+    const uint8x16_t low = vdupq_n_u8(15), col = vdupq_n_u8(63), pri = vdupq_n_u8(0x80), back = vdupq_n_u8(bg);
+    for (; i + 16 <= n; i += 16) {
+        const uint8x16_t p = vld1q_u8(a + i), q = vld1q_u8(b + i);
+        const uint8x16_t ip = vtstq_u8(p, low), iq = vtstq_u8(q, low), hq = vandq_u8(iq, vandq_u8(q, pri));
+        const uint8x16_t front = vandq_u8(ip, vorrq_u8(vtstq_u8(p, pri), vceqq_u8(hq, vdupq_n_u8(0))));
+        const uint8x16_t c = vbslq_u8(front, vandq_u8(p, col), vbslq_u8(iq, vandq_u8(q, col), back));
+        vst1q_u8(o + i, vorrq_u8(c, vorrq_u8(hq, vandq_u8(ip, vandq_u8(p, pri)))));
+    }
+#endif
+    for (; i < n; i++) {
+        uint8_t p = a[i], q = b[i], c = bg, hi = 0;
+        if (q & 15) { c = q & 63; hi = q & 0x80; }
+        if (p & 15) { if ((p & 0x80) || !hi) c = p & 63; hi |= p & 0x80; }
+        o[i] = c | hi;
+    }
+}
+
+/* The same with plane A apart from plane B by any number of pixels. That is another picture at every tick, but the ground
+ * in it stays, so its pixels are kept. */
+static void apart_part(void *what, int part, int parts)
+{
+    const Planes *p_ = what;
+    const SceneView *v = p_->v;
+    const int dx = apart_x(), dy = apart_y(), ax = v->x + dx;
+    int cx, r;
+    for (r = SCENE_VIEW * part / parts; r < SCENE_VIEW * (part + 1) / parts; r++) {
+        const int ay = v->y + dy + r, by = v->y + r;
+        uint8_t a[SCENE_VIEW + 8], *b = p_->ground + r * SCENE_VIEW;
+        for (cx = 0; cx <= SCENE_VIEW / 8; cx++)
+            vdp_tile(a + cx * 8, be16(p_->plane_a + ((ay >> 3 & 63) * 64 + (((ax >> 3) + cx) & 63)) * 2), (uint32_t)ay & 7);
+        for (cx = p_->have ? SCENE_VIEW : 0; cx < SCENE_VIEW / 8; cx++)
+            vdp_tile(b + cx * 8, be16(p_->plane_b + ((by >> 3 & 63) * 64 + ((v->x / 8 + cx) & 63)) * 2), (uint32_t)by & 7);
+        mix(a + (ax & 7), b, vdp_reg[7] & 63, p_->map + r * SCENE_VIEW, SCENE_VIEW);
+    }
+}
+
+#if APART
+typedef struct { int x, y; uint32_t key, used; uint8_t pix[SCENE_VIEW * SCENE_VIEW]; } Ground;
+static Ground *ground(const SceneView *v, bool *have)
+{
+    static Ground kept[6];
+    static uint32_t clock;
+    const uint32_t key = RL(LEVEL) ^ RL(SETS_LOADED) * 31;
+    Ground *old = &kept[0];
+    int i;
+    clock++;
+    for (i = 0; i < 6; i++) {
+        Ground *g = &kept[i];
+        if (g->used && g->x == v->x && g->y == v->y && g->key == key) { g->used = clock; *have = true; return g; }
+        if (g->used < old->used) old = g;
+    }
+    old->x = v->x; old->y = v->y; old->key = key; old->used = clock;
+    *have = false;
+    return old;
+}
+#endif
 
 /* sy, size, at, sx: the four words of a sprite as the hardware takes them */
 static void sprite(SceneView *v, uint32_t sy, uint32_t size, uint32_t at, uint32_t sx, uint32_t obj, int ax, int ay)
@@ -136,9 +201,21 @@ static bool draw_map(const SceneView *v, SceneMap *m)
     WW(DRAW_A_ALL, 1);
     M.a[1] = PLANE_A + 16;                               /* the tiles to draw: the whole region */
     if (!gen_call(DRAW_A)) return false;
-    M.a[1] = PLANE_B + 16;
-    if (!gen_call(DRAW_B)) return false;
-    pixels(v, m->pix);
+    {
+        Planes p = {v, m->pix, vdp_vram + ((vdp_reg[2] & 0x38) << 10), vdp_vram + ((vdp_reg[4] & 7) << 13), NULL, false};
+#if APART
+        Ground *g = apart_x() || apart_y() ? ground(v, &p.have) : NULL;
+        if (g) p.ground = g->pix;
+#endif
+        M.a[1] = PLANE_B + 16;
+        if (!p.have && !gen_call(DRAW_B)) {
+#if APART
+            if (g) g->used = 0;
+#endif
+            return false;
+        }
+        par_run(p.ground ? apart_part : planes_part, &p);
+    }
     heights(m->extra, false);
     return true;
 }
