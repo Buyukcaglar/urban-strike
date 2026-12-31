@@ -16,6 +16,9 @@ const bool scene_exists = true;
 
 const bool scene_slows = false;
 bool scene_working(void) { return false; }
+const int scene_mechs = 0;
+void scene_mech(int n) { (void)n; }
+bool scene_twin(bool on) { (void)on; return false; }
 bool scene_busy(void) { return RL(VBLANK) == FLYING && (vdp_reg[1] & 0x40); }
 
 /* where plane A stands against plane B: not 0 only in Desert Strike, where a ship sails */
@@ -127,7 +130,7 @@ static Ground *ground(const SceneView *v, bool *have)
 {
     static Ground kept[6];
     static uint32_t clock;
-    const uint32_t key = RL(LEVEL) ^ RL(SETS_LOADED) * 31;
+    const uint32_t key = (RL(LEVEL) ^ RL(SETS_LOADED) * 31) + scene_age * 2654435761u;
     Ground *old = &kept[0];
     int i;
     clock++;

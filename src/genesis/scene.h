@@ -76,9 +76,22 @@ extern unsigned scene_ticks, scene_late; /* ticks ready in time; frames in which
 bool scene_busy(void);                   /* when scene_now is false: the game is still at a tick (not at a screen) */
 bool scene_view(SceneView *v);           /* between gen_borrow and gen_return: fills v (x, y set, multiples of 8) */
 
+/* what a game allows beyond its own menus. Both are called before every frame. */
+extern const int scene_mechs;            /* how many mechs the player can choose from; 0: this game has none */
+void scene_mech(int n);                  /* 0: the player's own. Counts from the next mission */
+bool scene_twin(bool on);                /* legs and torso by two pads; true: now, the second pad is for the legs */
+
+/* The part of the world that is shown, set before every frame (w 0: only the game's own picture): there, things have to live. */
+void scene_reach(int x, int y, int w, int h);
+extern const uint32_t scene_hooks[2];    /* two routines of the game: scene_hook is called when one begins (odd: none) */
+void scene_hook(uint32_t pc);
+
 void scene_frame(void);                  /* after every frame, before anything is shown: the game's defaults we change */
 
+void scene_state(State *s);              /* what the scene knows of the game's run, for gen_state */
+
 /* ---- scene.c */
+extern uint32_t scene_age;               /* belongs to the key of all that is kept: another state was loaded when it is another */
 void scene_start(void);                  /* from now on every tick is taken (view.c) */
 /* The kept map for this place, or one to fill (*found false). */
 SceneMap *scene_map(int x, int y, uint32_t key, bool *found);

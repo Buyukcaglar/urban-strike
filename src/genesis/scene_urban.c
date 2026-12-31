@@ -28,9 +28,14 @@ enum {
 
 /* JOYSTICK starts as 6 BUTTON instead of 3: set when the main menu first waits for a button, and at the first menu after
  * a demonstration (bit 0 of 0xff1056), which sets the options up anew and is played with 3 buttons. */
+static bool done;
+void scene_state(State *s) { STATE(s, done); }
+void scene_reach(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; }
+const uint32_t scene_hooks[2] = {1, 1};
+void scene_hook(uint32_t pc) { (void)pc; }
+
 void scene_frame(void)
 {
-    static bool done;
     uint32_t pc = M.pc & 0xffffffu;
     if (RB(0xff1056) & 1) done = false;
     else if (!done && pc >= 0x00206a && pc <= 0x002074) { WL(0xff10b4, 1); done = true; }
